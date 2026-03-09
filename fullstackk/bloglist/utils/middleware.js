@@ -1,10 +1,24 @@
-const logger = require('./logger')
+const jwt = require('jsonwebtoken')
+const User = require('../models/user')
+const config = require('./config')
 
-const requestLogger = (request, response, next) => {
-  logger.info('Method:', request.method)
-  logger.info('Path:', request.path)
-  logger.info('Body:', request.body)
-  logger.info('---')
+const tokenExtractor = (request, response, next) => {
+  const authorization = request.get('authorization')
+
+  if (authorization && authorization.startsWith('Bearer ')) {
+    request.token = authorization.replace('Bearer ', '')
+  }
+
+  next()
+}
+
+const userExtractor = async (request, response, next) => {
+  const decodedToken = jwt.verify(request.token, config.SECRET)
+
+  if (decodedToken.id) {
+    request.user = await User.findById(decodedToken.id)
+  }
+
   next()
 }
 
@@ -13,7 +27,7 @@ const unknownEndpoint = (request, response) => {
 }
 
 const errorHandler = (error, request, response, next) => {
-  logger.error(error.message)
+  console.error(error.message)
 
   if (error.name === 'CastError') {
     return response.status(400).send({ error: 'malformatted id' })
@@ -23,7 +37,8 @@ const errorHandler = (error, request, response, next) => {
 }
 
 module.exports = {
-  requestLogger,
+  tokenExtractor,
+  userExtractor,
   unknownEndpoint,
-  errorHandler,
+  errorHandler
 }
