@@ -1,3 +1,4 @@
+
 const jwt = require('jsonwebtoken')
 const User = require('../models/user')
 const config = require('./config')
@@ -13,13 +14,28 @@ const tokenExtractor = (request, response, next) => {
 }
 
 const userExtractor = async (request, response, next) => {
-  const decodedToken = jwt.verify(request.token, config.SECRET)
+  try {
+    if (!request.token) {
+      return response.status(401).json({ error: 'token missing' })
+    }
 
-  if (decodedToken.id) {
-    request.user = await User.findById(decodedToken.id)
+    const decodedToken = jwt.verify(request.token, config.SECRET)
+
+    if (!decodedToken.id) {
+      return response.status(401).json({ error: 'token invalid' })
+    }
+
+    const user = await User.findById(decodedToken.id)
+
+    if (!user) {
+      return response.status(401).json({ error: 'user not found' })
+    }
+
+    request.user = user
+    next()
+  } catch (error) {
+    next(error)
   }
-
-  next()
 }
 
 const unknownEndpoint = (request, response) => {
@@ -31,6 +47,18 @@ const errorHandler = (error, request, response, next) => {
 
   if (error.name === 'CastError') {
     return response.status(400).send({ error: 'malformatted id' })
+  }
+
+  if (error.name === 'ValidationError') {
+    return response.status(400).send({ error: error.message })
+  }
+
+  if (error.name === 'JsonWebTokenError' || error.name === 'TokenExpiredError') {
+    return response.status(401).send({ error: 'invalid or expired token' })
+  }
+
+  if (error.code === 11000) {
+    return response.status(400).send({ error: 'username must be unique' })
   }
 
   next(error)

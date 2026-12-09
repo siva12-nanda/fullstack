@@ -1,9 +1,11 @@
+
 const { test, after, beforeEach } = require('node:test')
 const assert = require('node:assert')
 const mongoose = require('mongoose')
 const supertest = require('supertest')
 const app = require('../app')
 const Blog = require('../models/blog')
+const User = require('../models/user')
 
 const api = supertest(app)
 
@@ -22,13 +24,39 @@ const initialBlogs = [
   }
 ]
 
+let token
+
 beforeEach(async () => {
   await Blog.deleteMany({})
+  await User.deleteMany({})
 
-  for (let blog of initialBlogs) {
-    let blogObject = new Blog(blog)
-    await blogObject.save()
+  await api.post('/api/users').send({
+    username: 'testuser',
+    name: 'Test User',
+    password: 'testpassword'
+  })
+
+  const loginResponse = await api.post('/api/login').send({
+    username: 'testuser',
+    password: 'testpassword'
+  })
+
+  token = loginResponse.body.token
+
+  const user = await User.findOne({ username: 'testuser' })
+
+  for (const blog of initialBlogs) {
+    const blogObject = new Blog({
+      ...blog,
+      user: user._id
+    })
+
+    const savedBlog = await blogObject.save()
+
+    user.blogs = user.blogs.concat(savedBlog._id)
   }
+
+  await user.save()
 })
 
 test('blogs are returned as json', async () => {
@@ -50,6 +78,12 @@ test('unique identifier property is id', async () => {
   assert(response.body[0].id)
 })
 
+test('blogs show their creator', async () => {
+  const response = await api.get('/api/blogs')
+
+  assert.strictEqual(response.body[0].user.username, 'testuser')
+})
+
 test('a valid blog can be added', async () => {
   const newBlog = {
     title: 'Async testing',
@@ -60,6 +94,7 @@ test('a valid blog can be added', async () => {
 
   await api
     .post('/api/blogs')
+    .set('Authorization', `Bearer ${token}`)
     .send(newBlog)
     .expect(201)
     .expect('Content-Type', /application\/json/)
@@ -69,7 +104,17 @@ test('a valid blog can be added', async () => {
   assert.strictEqual(response.body.length, initialBlogs.length + 1)
 })
 
-test('if likes missing default is 0', async () => {
+test('a blog cannot be added without a token', async () => {
+  const newBlog = {
+    title: 'No token',
+    author: 'Tester',
+    url: 'http://notoken.com'
+  }
+
+  await api.post('/api/blogs').send(newBlog).expect(401)
+})
+
+test('if likes are missing, the default is 0', async () => {
   const newBlog = {
     title: 'No likes blog',
     author: 'Tester',
@@ -78,6 +123,7 @@ test('if likes missing default is 0', async () => {
 
   const response = await api
     .post('/api/blogs')
+    .set('Authorization', `Bearer ${token}`)
     .send(newBlog)
     .expect(201)
 
@@ -90,7 +136,11 @@ test('blog without title is not added', async () => {
     url: 'http://fail.com'
   }
 
-  await api.post('/api/blogs').send(newBlog).expect(400)
+  await api
+    .post('/api/blogs')
+    .set('Authorization', `Bearer ${token}`)
+    .send(newBlog)
+    .expect(400)
 })
 
 test('blog without url is not added', async () => {
@@ -99,14 +149,20 @@ test('blog without url is not added', async () => {
     author: 'Tester'
   }
 
-  await api.post('/api/blogs').send(newBlog).expect(400)
+  await api
+    .post('/api/blogs')
+    .set('Authorization', `Bearer ${token}`)
+    .send(newBlog)
+    .expect(400)
 })
-test('a blog can be deleted', async () => {
+
+test('a blog can be deleted by its creator', async () => {
   const blogsAtStart = await api.get('/api/blogs')
   const blogToDelete = blogsAtStart.body[0]
 
   await api
     .delete(`/api/blogs/${blogToDelete.id}`)
+    .set('Authorization', `Bearer ${token}`)
     .expect(204)
 
   const blogsAtEnd = await api.get('/api/blogs')
@@ -116,7 +172,40 @@ test('a blog can be deleted', async () => {
     initialBlogs.length - 1
   )
 })
-test('a blog likes can be updated', async () => {
+
+test('a blog cannot be deleted without a token', async () => {
+  const blogsAtStart = await api.get('/api/blogs')
+  const blogToDelete = blogsAtStart.body[0]
+
+  await api
+    .delete(`/api/blogs/${blogToDelete.id}`)
+    .expect(401)
+})
+
+test('a blog cannot be deleted by another user', async () => {
+  await api.post('/api/users').send({
+    username: 'anotheruser',
+    name: 'Another User',
+    password: 'anotherpassword'
+  })
+
+  const loginResponse = await api.post('/api/login').send({
+    username: 'anotheruser',
+    password: 'anotherpassword'
+  })
+
+  const anotherToken = loginResponse.body.token
+
+  const blogsAtStart = await api.get('/api/blogs')
+  const blogToDelete = blogsAtStart.body[0]
+
+  await api
+    .delete(`/api/blogs/${blogToDelete.id}`)
+    .set('Authorization', `Bearer ${anotherToken}`)
+    .expect(401)
+})
+
+test('blog likes can be updated', async () => {
   const blogsAtStart = await api.get('/api/blogs')
   const blogToUpdate = blogsAtStart.body[0]
 

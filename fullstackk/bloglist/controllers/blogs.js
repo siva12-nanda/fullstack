@@ -1,89 +1,92 @@
+
+    
 const blogsRouter = require('express').Router()
 const Blog = require('../models/blog')
 const User = require('../models/user')
-const jwt = require('jsonwebtoken')
-const config = require('../utils/config')
+const middleware = require('../utils/middleware')
 
+// Get all blogs
 blogsRouter.get('/', async (request, response) => {
   const blogs = await Blog.find({}).populate('user', {
     username: 1,
     name: 1
   })
+
   response.json(blogs)
 })
 
-blogsRouter.post('/', async (request, response) => {
+// Create a blog (login required)
+blogsRouter.post('/', middleware.userExtractor, async (request, response) => {
   const body = request.body
 
-  const authorization = request.get('authorization')
-
-  if (!authorization || !authorization.startsWith('Bearer ')) {
-    return response.status(401).json({ error: 'token missing' })
+  if (!body.title || !body.url) {
+    return response.status(400).json({
+      error: 'title and url are required'
+    })
   }
-
-  const token = authorization.replace('Bearer ', '')
-  const decodedToken = jwt.verify(token, config.SECRET)
-
-  if (!decodedToken.id) {
-    return response.status(401).json({ error: 'token invalid' })
-  }
-
-  const user = await User.findById(decodedToken.id)
 
   const blog = new Blog({
     title: body.title,
     author: body.author,
     url: body.url,
-    likes: body.likes || 0,
-    user: user._id
+    likes: body.likes === undefined ? 0 : body.likes,
+    user: request.user._id
   })
 
   const savedBlog = await blog.save()
 
-  user.blogs = user.blogs.concat(savedBlog._id)
-  await user.save()
+  request.user.blogs = request.user.blogs.concat(savedBlog._id)
+  await request.user.save()
 
   response.status(201).json(savedBlog)
 })
 
-blogsRouter.put('/:id', async (request, response) => {
-  const body = request.body
+// Delete a blog (only its creator can delete it)
 
-  const blog = {
-    title: body.title,
-    author: body.author,
-    url: body.url,
-    likes: body.likes
-  }
-
-  const updatedBlog = await Blog.findByIdAndUpdate(
-    request.params.id,
-    blog,
-    { new: true, runValidators: true }
-  )
-
-  response.json(updatedBlog)
-})
-
-blogsRouter.delete('/:id', async (request, response) => {
-  const authorization = request.get('authorization')
-
-  if (!authorization || !authorization.startsWith('Bearer ')) {
-    return response.status(401).json({ error: 'token missing' })
-  }
-
-  const token = authorization.replace('Bearer ', '')
-  const decodedToken = jwt.verify(token, config.SECRET)
-
+  
+// Delete a blog (only its creator can delete it)
+blogsRouter.delete('/:id', middleware.userExtractor, async (request, response) => {
   const blog = await Blog.findById(request.params.id)
 
-  if (blog.user.toString() !== decodedToken.id.toString()) {
-    return response.status(401).json({ error: 'only creator can delete blog' })
+  if (!blog) {
+    return response.status(404).json({ error: 'blog not found' })
+  }
+
+  if (!blog.user || blog.user.toString() !== request.user._id.toString()) {
+    return response.status(401).json({
+      error: 'only the creator can delete this blog'
+    })
   }
 
   await Blog.findByIdAndDelete(request.params.id)
 
+  request.user.blogs = request.user.blogs.filter(
+    id => id.toString() !== blog._id.toString()
+  )
+
+  await request.user.save()
+
   response.status(204).end()
+})
+
+// Update blog likes
+blogsRouter.put('/:id', async (request, response) => {
+  const body = request.body
+
+  const updatedBlog = await Blog.findByIdAndUpdate(
+    request.params.id,
+    { likes: body.likes },
+    { new: true, runValidators: true }
+  ).populate('user', {
+    username: 1,
+    name: 1
+  })
+
+  if (!updatedBlog) {
+    return response.status(404).json({ error: 'blog not found' })
+  }
+
+  response.json(updatedBlog)
 })
 
 module.exports = blogsRouter
